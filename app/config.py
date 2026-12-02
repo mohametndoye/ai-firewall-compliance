@@ -65,3 +65,24 @@ CLASSIFIER_TIMEOUT_S = float(os.getenv("AI_FIREWALL_CLASSIFIER_TIMEOUT_S", "6"))
 # téléphone, carte de crédit, NAS/SSN), qui reste pleinement fonctionnelle et
 # gratuite en ressources. Par défaut activé (comportement inchangé en local/Docker).
 PRESIDIO_ENABLED = os.getenv("AI_FIREWALL_PRESIDIO_ENABLED", "true").strip().lower() not in ("false", "0", "no")
+
+# --- Politique PII (RF-2) ---
+# "mask"  : les données sensibles sont remplacées par [REDACTED:...] et la requête continue ;
+# "block" : la requête est refusée dès qu'une donnée sensible est détectée.
+PII_POLICY = os.getenv("AI_FIREWALL_PII_POLICY", "mask").strip().lower()
+if PII_POLICY not in ("mask", "block"):
+    PII_POLICY = "mask"
+
+# Analyse aussi la réponse du LLM avant de la renvoyer au client (RF-1/RF-2 : « requêtes et réponses »).
+SCAN_RESPONSES = os.getenv("AI_FIREWALL_SCAN_RESPONSES", "true").strip().lower() not in ("false", "0", "no")
+
+# --- Rétention du journal d'audit (EU AI Act, art. 19 et 26 : au moins 6 mois) ---
+RETENTION_MIN_DAYS = 183
+RETENTION_DAYS = max(int(os.getenv("AI_FIREWALL_RETENTION_DAYS", str(RETENTION_MIN_DAYS))), RETENTION_MIN_DAYS)
+
+# --- Protection des routes d'administration (/v1/admin/*) ---
+# Si défini, toute requête vers /v1/admin/* doit présenter ce jeton
+# (en-tête « Authorization: Bearer <jeton> » ou « X-Admin-Token: <jeton> »).
+# Vide = routes ouvertes (pratique en développement local, déconseillé en production).
+# Générer un jeton : python -c "import secrets; print(secrets.token_urlsafe(24))"
+ADMIN_TOKEN = os.getenv("AI_FIREWALL_ADMIN_TOKEN", "").strip()

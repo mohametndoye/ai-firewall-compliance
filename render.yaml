@@ -40,3 +40,6 @@ services:
         sync: false
       - key: AI_FIREWALL_CLASSIFIER_API_KEY
         sync: false
+      # Mot de passe des routes /v1/admin/* : à définir dans Render (Environment).
+      - key: AI_FIREWALL_ADMIN_TOKEN
+        sync: false

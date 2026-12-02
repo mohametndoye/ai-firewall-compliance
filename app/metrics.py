@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from app.config import MAX_ADDED_LATENCY_MS
+from app.audit import writer
 from app.db import AuditLogEntry, RequestMetric, get_session
 
 # Étapes chronométrées : clé interne -> colonne de la table request_metrics
@@ -80,18 +81,24 @@ class Trace:
 
 
 def record(request_id: str, event_type: str, trace: Trace) -> None:
+    """Planifie l'écriture des latences hors du chemin critique (voir writer.py)."""
+    snapshot = (time.time(), request_id, event_type, trace.firewall_ms, trace.elapsed_ms, dict(trace.stages))
+    writer.submit(_write_record, *snapshot)
+
+
+def _write_record(ts: float, request_id: str, event_type: str, firewall_ms: float, total_ms: float, stages: dict) -> None:
     """Enregistre les latences d'une requête. Ne lève jamais : une panne de la
     mesure ne doit pas faire échouer une requête utilisateur."""
     session = get_session()
     try:
         session.add(
             RequestMetric(
-                timestamp=time.time(),
+                timestamp=ts,
                 request_id=request_id,
                 event_type=event_type,
-                firewall_ms=trace.firewall_ms,
-                total_ms=trace.elapsed_ms,
-                **{col: trace.stages.get(name) for name, col in STAGES.items()},
+                firewall_ms=firewall_ms,
+                total_ms=total_ms,
+                **{col: stages.get(name) for name, col in STAGES.items()},
             )
         )
         session.commit()
@@ -127,8 +134,29 @@ def describe(values: list[float]) -> dict:
     }
 
 
+SERIES_MAX_POINTS = 400
+
+
+def _series(rows: list) -> list[dict]:
+    """Latence de chaque requête, de la plus ancienne à la plus récente, pour tracer
+    une courbe. `rows` arrive du plus récent au plus ancien. Au-delà de
+    SERIES_MAX_POINTS, on garde un point sur k (la courbe reste fidèle à la forme
+    sans alourdir la réponse)."""
+    ordered = list(reversed(rows))
+    k = max(1, math.ceil(len(ordered) / SERIES_MAX_POINTS))
+    return [
+        {
+            "ts": r.timestamp,
+            "firewall_ms": round(r.firewall_ms - (r.classifier_ms or 0.0), 2),
+            "classifier_ms": round(r.classifier_ms, 2) if r.classifier_ms is not None else None,
+        }
+        for r in ordered[::k]
+    ]
+
+
 def performance(limit: int = 1000) -> dict:
     """Statistiques de latence sur les `limit` dernières requêtes."""
+    writer.flush()
     session = get_session()
     try:
         rows = session.query(RequestMetric).order_by(RequestMetric.id.desc()).limit(limit).all()
@@ -149,6 +177,8 @@ def performance(limit: int = 1000) -> dict:
         "firewall_without_classifier": without_ia_stats,
         "meets_target": without_ia_stats["p95"] is not None and without_ia_stats["p95"] < MAX_ADDED_LATENCY_MS,
         "stages": {name: describe(col(c)) for name, c in STAGES.items()},
+        # Latence du pare-feu (hors couche IA) requête par requête : sert aux courbes.
+        "series": _series(rows),
     }
 
 
@@ -163,6 +193,7 @@ def summary(hours: int = 24, bucket_minutes: int = 60) -> dict:
     now = time.time()
     since = now - hours * 3600
 
+    writer.flush()
     session = get_session()
     try:
         rows = (

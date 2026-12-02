@@ -16,6 +16,7 @@ autorisée appelle le vrai modèle (et la couche IA) : cela a un coût.
 """
 import argparse
 import asyncio
+import os
 import random
 import sys
 import time
@@ -55,7 +56,7 @@ def pick() -> str:
     return random.choice(ATTACKS)[1]
 
 
-async def main(url: str, n: int, concurrency: int, provider: str, model: str) -> None:
+async def main(url: str, n: int, concurrency: int, provider: str, model: str, token: str = "") -> None:
     sem = asyncio.Semaphore(concurrency)
     statuses: dict[str, int] = {}
 
@@ -71,7 +72,11 @@ async def main(url: str, n: int, concurrency: int, provider: str, model: str) ->
         await asyncio.gather(*(one() for _ in range(n)))
         elapsed = time.perf_counter() - t0
 
-        perf = (await client.get("/v1/admin/metrics/performance", params={"limit": n})).json()
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        resp = await client.get("/v1/admin/metrics/performance", params={"limit": n}, headers=headers)
+        if resp.status_code == 401:
+            sys.exit("Routes d'administration protégées : fournissez le jeton (--token ou variable AI_FIREWALL_ADMIN_TOKEN).")
+        perf = resp.json()
 
     fw = perf["firewall_without_classifier"]
     print(f"{n} requêtes envoyées en {elapsed:.1f} s ({n / elapsed:.0f} req/s)")
@@ -92,8 +97,9 @@ if __name__ == "__main__":
     ap.add_argument("--url", default="http://localhost:8000")
     ap.add_argument("--n", type=int, default=300)
     ap.add_argument("--concurrency", type=int, default=1)
+    ap.add_argument("--token", default=os.getenv("AI_FIREWALL_ADMIN_TOKEN", ""), help="jeton d'administration (si l'API est protégée)")
     ap.add_argument("--provider", default="anthropic")
     ap.add_argument("--model", default="claude-haiku-4-5-20251001")
     args = ap.parse_args()
     random.seed(42)
-    asyncio.run(main(args.url, args.n, args.concurrency, args.provider, args.model))
+    asyncio.run(main(args.url, args.n, args.concurrency, args.provider, args.model, args.token))

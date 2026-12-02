@@ -647,3 +647,23 @@
   color: var(--text);
   word-break: break-word;
 }
+
+/* ---- Panneau conformité ---- */
+.compliance-panel { margin-top: 18px; padding: 16px 18px; border: 1px solid var(--border, #2a2f3a); border-radius: 10px; background: var(--surface, rgba(255,255,255,0.03)); }
+.compliance-panel h2 { margin: 0 0 12px; font-size: 15px; }
+.compliance-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px 20px; margin: 0 0 14px; }
+.compliance-grid dt { font-size: 12px; color: var(--text-muted, #8b93a5); }
+.compliance-grid dd { margin: 2px 0 0; font-weight: 600; }
+.compliance-grid dd.ok { color: var(--accent-safe, #3fb68b); }
+.compliance-grid dd.ko { color: var(--accent-danger, #e5534b); }
+.compliance-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.btn-link { padding: 7px 12px; border: 1px solid var(--border, #2a2f3a); border-radius: 8px; text-decoration: none; color: inherit; font-size: 13px; }
+.btn-link:hover { border-color: var(--accent-safe, #3fb68b); }
+
+/* ---- Connexion administrateur ---- */
+.admin-login { max-width: 460px; margin: 48px auto; padding: 24px; border: 1px solid var(--border, #2a2f3a); border-radius: 12px; background: var(--surface, rgba(255,255,255,0.03)); }
+.admin-login h2 { margin: 0 0 8px; font-size: 18px; }
+.admin-login form { display: flex; gap: 10px; margin-top: 14px; }
+.admin-login input { flex: 1; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border, #2a2f3a); background: transparent; color: inherit; font: inherit; }
+.admin-login .login-error { color: var(--accent-danger, #e5534b); margin: 10px 0 0; font-size: 14px; }
+.logout-btn { margin-left: 10px; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border, #2a2f3a); background: transparent; color: inherit; cursor: pointer; font-size: 13px; }
