@@ -392,3 +392,87 @@
     grid-template-columns: 110px 1fr 110px;
   }
 }
+
+/* ------------------------------------------------------------------ Courbes */
+
+.chart-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+  margin: 20px 0 8px;
+}
+.chart {
+  margin: 0;
+  min-width: 0;
+}
+.chart--wide {
+  margin: 4px 0 20px;
+}
+.chart figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+  margin-bottom: 6px;
+}
+.chart figcaption h3 {
+  margin: 0;
+}
+.chart figcaption p {
+  margin: 0;
+}
+.chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.chart-note {
+  margin: 6px 0 0;
+}
+.curve {
+  fill: none;
+  stroke: var(--accent-info);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.ref-line {
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+}
+.ref-line--target { stroke: var(--accent-danger); }
+.ref-line--p50 { stroke: var(--text-muted); }
+.ref-line--p95 { stroke: var(--accent-warn); }
+.ref-line--p99 { stroke: var(--accent-purple); }
+.ref-label {
+  font-size: 11px;
+  font-family: var(--font-mono);
+}
+.ref-label--target { fill: var(--accent-danger); }
+/* contour de la couleur du fond : l'étiquette reste lisible par-dessus la courbe */
+.ref-label { paint-order: stroke; stroke: var(--panel); stroke-width: 4px; stroke-linejoin: round; }
+text.ref-line--p50 { fill: var(--text-muted); }
+text.ref-line--p95 { fill: var(--accent-warn); }
+text.ref-line--p99 { fill: var(--accent-purple); }
+.ref-dot { stroke: none; }
+circle.ref-line--p50 { fill: var(--text-muted); }
+circle.ref-line--p95 { fill: var(--accent-warn); }
+circle.ref-line--p99 { fill: var(--accent-purple); }
+.outlier-mark { fill: var(--accent-danger); }
+.bar--l1 { fill: var(--accent-info); }
+.bar--l12 { fill: var(--accent-purple); }
+.bar-label {
+  fill: var(--text);
+  font-size: 12px;
+  font-family: var(--font-mono);
+}
+.axis-text--strong { fill: var(--text); }
+.swatch--l1 { background: var(--accent-info); }
+.swatch--l12 { background: var(--accent-purple); }
+
+@media (max-width: 900px) {
+  .chart-grid { grid-template-columns: 1fr; }
+}
+
+.chart--wide .chart-svg { max-width: 760px; margin: 0 auto; }

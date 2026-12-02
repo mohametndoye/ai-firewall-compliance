@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import AdminLogin from "./AdminLogin.jsx";
 import Analysis from "./Analysis.jsx";
+import { adminFetch, API_URL, getToken, setToken } from "./api.js";
 import ChatApp from "./ChatApp.jsx";
+import Compliance from "./Compliance.jsx";
 import "./console.css";
 import Tester from "./Tester.jsx";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
 const REFRESH_MS = 3000;
 
 const EVENT_LABELS = {
@@ -27,6 +29,8 @@ function useFirewallData() {
   const [events, setEvents] = useState([]);
   const [health, setHealth] = useState(null);
   const [connectionError, setConnectionError] = useState(false);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [rejected, setRejected] = useState(false);
   const firstLoad = useRef(true);
   const pollRef = useRef(() => {});
 
@@ -36,10 +40,19 @@ function useFirewallData() {
     async function poll() {
       try {
         const [statsRes, eventsRes, healthRes] = await Promise.all([
-          fetch(`${API_URL}/v1/admin/stats`),
-          fetch(`${API_URL}/v1/admin/events?limit=25`),
+          adminFetch("/v1/admin/stats"),
+          adminFetch("/v1/admin/events?limit=25"),
           fetch(`${API_URL}/health`),
         ]);
+        if (statsRes.status === 401 || eventsRes.status === 401) {
+          // L'API est joignable mais protégée : on affiche le formulaire, pas une erreur de connexion.
+          if (!cancelled) {
+            setAuthRequired(true);
+            setHealth(healthRes.ok ? await healthRes.json() : null);
+            setConnectionError(false);
+          }
+          return;
+        }
         if (!statsRes.ok || !eventsRes.ok || !healthRes.ok) throw new Error("réponse non-OK");
         const statsData = await statsRes.json();
         const eventsData = await eventsRes.json();
@@ -49,6 +62,8 @@ function useFirewallData() {
           setEvents(eventsData);
           setHealth(healthData);
           setConnectionError(false);
+          setAuthRequired(false);
+          setRejected(false);
         }
       } catch {
         if (!cancelled) setConnectionError(true);
@@ -66,7 +81,10 @@ function useFirewallData() {
     };
   }, []);
 
-  return { stats, events, health, connectionError, loading: firstLoad.current, refresh: () => pollRef.current() };
+  return {
+    stats, events, health, connectionError, authRequired, rejected, setRejected,
+    loading: firstLoad.current, refresh: () => pollRef.current(),
+  };
 }
 
 function StatCell({ value, label }) {
@@ -111,7 +129,16 @@ function LayersBadge({ health, loading }) {
 }
 
 export default function App() {
-  const { stats, events, health, connectionError, loading, refresh } = useFirewallData();
+  const { stats, events, health, connectionError, authRequired, rejected, setRejected, loading, refresh } = useFirewallData();
+  const login = async (token) => {
+    setToken(token);
+    setRejected(true); // retiré dès que l'API accepte le jeton
+    await refresh();
+  };
+  const logout = () => {
+    setToken("");
+    refresh();
+  };
   const [view, setView] = useState("employee"); // "employee" | "admin" | "analysis"
 
   return (
@@ -127,6 +154,9 @@ export default function App() {
         <div className="console-header__badges">
           <LayersBadge health={health} loading={loading} />
           <ChainBadge valid={stats?.chain_valid} loading={loading} />
+          {health?.admin_protected && getToken() && !authRequired && (
+            <button type="button" className="logout-btn" onClick={logout}>Se déconnecter</button>
+          )}
         </div>
       </header>
 
@@ -166,11 +196,13 @@ export default function App() {
         </div>
       )}
 
-      {view === "analysis" && <Analysis classifierOn={!!health?.classifier_enabled} />}
-
-      {view === "employee" ? (
+      {view !== "employee" && authRequired ? (
+        <AdminLogin onSubmit={login} rejected={rejected && !!getToken()} />
+      ) : view === "employee" ? (
         <ChatApp />
-      ) : view === "analysis" ? null : (
+      ) : view === "analysis" ? (
+        <Analysis classifierOn={!!health?.classifier_enabled} />
+      ) : (
         <>
           <section className="stat-strip" aria-label="Statistiques globales">
             <StatCell value={stats?.total_requests} label="requêtes totales" />
@@ -219,6 +251,8 @@ export default function App() {
               )}
             </section>
           </div>
+
+          <Compliance />
         </>
       )}
     </div>

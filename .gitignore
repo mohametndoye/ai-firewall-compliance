@@ -7,3 +7,4 @@ audit_log.jsonl
 .env
 node_modules/
 dist/
+e2e_shots/

@@ -274,3 +274,37 @@ la 1re couche n'a pas déjà tranchées.
 Pour respecter l'exigence de latence dès la première requête en production, il faudra
 précharger le modèle Presidio/spaCy au démarrage du serveur plutôt qu'au premier appel
 (amélioration à faire en Phase 3, lors du réglage des performances).
+
+
+## Version finale — ajouts
+
+- **Écriture d'audit différée** (`app/audit/writer.py`) : le journal est écrit hors du chemin critique par un écrivain unique (ordre et chaîne de hachage préservés). Corrige le dépassement de la cible de 50 ms observé avec PostgreSQL distant. `AI_FIREWALL_AUDIT_MODE=sync` rétablit l'écriture synchrone. Le modèle de détection est préchargé au démarrage.
+- **Analyse des réponses du LLM** (`AI_FIREWALL_SCAN_RESPONSES`) et **politique PII** `mask` / `block` (`AI_FIREWALL_PII_POLICY`).
+- **Routes compatibles** : `POST /v1/chat/completions` (OpenAI) et `POST /v1/messages` (Anthropic). Une application change seulement son URL de base ; un blocage renvoie HTTP 403 (`firewall_blocked`).
+- **Conformité** : `GET /v1/admin/retention` (rétention ≥ 183 jours), `GET /v1/admin/audit/export?format=csv|json`, `GET /v1/admin/policy`, `GET /v1/admin/audit/writer`, et un panneau « Conformité » dans la console de sécurité.
+- **Courbes dans l'onglet Analyse** : latence par requête, répartition cumulée, détection par corpus.
+- **Mesures** : `python scripts/charge.py --n 500` (charge) et `python scripts/ab_audit.py --db-ms 45` (comparaison écriture synchrone / différée avec une base lente simulée).
+- **Tests** : `pytest` (34 tests, base SQLite jetable via `tests/conftest.py`).
+
+### Utiliser le pare-feu comme proxy OpenAI
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="peu-importe")
+client.chat.completions.create(model="gpt-4o-mini", messages=[{"role": "user", "content": "Bonjour"}])
+```
+
+## Protéger les routes d'administration
+
+Les routes `/v1/admin/*` (statistiques, journal, Red Team, export) sont ouvertes par défaut en développement.
+Pour les protéger, définissez un mot de passe (jeton) côté serveur :
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(24))"   # génère un jeton
+export AI_FIREWALL_ADMIN_TOKEN=<le jeton>                       # ou Render > Environment
+```
+
+- Les appels doivent porter `Authorization: Bearer <jeton>` (ou `X-Admin-Token`) ; sinon réponse **401**.
+- Restent publiques : `/health` et les routes proxy (`/v1/proxy/chat`, `/v1/chat/completions`, `/v1/messages`) — les applications clientes n'ont pas le jeton.
+- Le tableau de bord affiche un formulaire de mot de passe pour la console sécurité et l'onglet Analyse (le jeton reste dans `sessionStorage`, effacé à la fermeture de l'onglet). L'application employé reste accessible.
+- Scripts : `python scripts/charge.py --token <jeton> --url ...` (ou variable `AI_FIREWALL_ADMIN_TOKEN`).

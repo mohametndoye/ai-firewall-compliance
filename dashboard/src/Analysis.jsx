@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import "./analysis.css";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
+import { adminFetch } from "./api.js";
 const REFRESH_MS = 5000;
 
 // Une couleur par décision. Les trois blocages « rouges » de la console sont
@@ -36,7 +36,7 @@ function useJson(path, refreshMs) {
   const [error, setError] = useState(false);
   const load = useCallback(async () => {
     try {
-      const res = await fetch(`${API_URL}${path}`);
+      const res = await adminFetch(path);
       if (!res.ok) throw new Error();
       setData(await res.json());
       setError(false);
@@ -91,6 +91,138 @@ function StageBars({ stages }) {
   );
 }
 
+/* Courbes de latence ------------------------------------------------------------ */
+
+const niceCeil = (v) => {
+  const pow = 10 ** Math.floor(Math.log10(Math.max(v, 1)));
+  const m = v / pow;
+  return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * pow;
+};
+
+// Courbe : latence du pare-feu pour chaque requête, de la plus ancienne à la plus récente.
+// L'échelle verticale est plafonnée (cible x 1,4 ou P99) : un pic isolé (ex. chargement
+// de Presidio à la 1re requête) écraserait sinon toute la courbe. Il est signalé par un
+// repère en haut du graphique, avec sa vraie valeur.
+function LatencyCurve({ series, stats, target }) {
+  const W = 700;
+  const H = 260;
+  const pad = { l: 44, r: 12, t: 14, b: 30 };
+  const pts = series.map((p, i) => ({ i, v: p.firewall_ms }));
+  // Échelle ajustée à la courbe (pas à la cible, sinon elle est écrasée en bas) ; la
+  // cible n'est tracée que si elle tient dans le graphique, sinon on l'indique en légende.
+  const yMax = Math.max(Math.ceil((stats.p99 * 1.5) / 10) * 10, 10); // multiple de 10 : graduations rondes
+  const targetVisible = target <= yMax;
+  const x = (i) => pad.l + ((W - pad.l - pad.r) * i) / Math.max(pts.length - 1, 1);
+  const y = (v) => pad.t + (H - pad.t - pad.b) * (1 - Math.min(v, yMax) / yMax);
+  const path = pts.map((p, k) => `${k ? "L" : "M"}${x(p.i).toFixed(1)},${y(p.v).toFixed(1)}`).join(" ");
+  const outliers = pts.filter((p) => p.v > yMax);
+  const ticks = Array.from({ length: yMax / 10 + 1 }, (_, i) => i * 10);
+  const lines = [
+    { v: stats.p50, label: "P50", cls: "ref-line--p50" },
+    { v: stats.p95, label: "P95", cls: "ref-line--p95" },
+  ];
+
+  return (
+    <figure className="chart">
+      <figcaption>
+        <h3>Latence de chaque requête</h3>
+        <p className="muted small">
+          {pts.length} requêtes, de la plus ancienne à la plus récente.
+          {!targetVisible && ` La cible (${target} ms) est hors graphique, bien au-dessus.`}
+        </p>
+      </figcaption>
+      <svg className="chart-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Courbe de la latence du pare-feu par requête">
+        {ticks.map((t) => (
+          <g key={t}>
+            <line x1={pad.l} x2={W - pad.r} y1={y(t)} y2={y(t)} className="grid-line" />
+            <text x={pad.l - 6} y={y(t) + 4} textAnchor="end" className="axis-text">{t}</text>
+          </g>
+        ))}
+        <text x={12} y={pad.t + 6} className="axis-text" transform={`rotate(-90 12 ${pad.t + 6})`} textAnchor="end">ms</text>
+        {targetVisible && (
+          <>
+            <line x1={pad.l} x2={W - pad.r} y1={y(target)} y2={y(target)} className="ref-line ref-line--target" />
+            <text x={W - pad.r} y={y(target) - 5} textAnchor="end" className="ref-label ref-label--target">cible {target} ms</text>
+          </>
+        )}
+        {lines.map((l, k) => (
+          <g key={l.label}>
+            <line x1={pad.l} x2={W - pad.r} y1={y(l.v)} y2={y(l.v)} className={`ref-line ${l.cls}`} />
+            <text x={W - pad.r} y={y(l.v) + (k ? -5 : 13)} textAnchor="end" className={`ref-label ${l.cls}`}>{l.label} {fmtMs(l.v)}</text>
+          </g>
+        ))}
+        <path d={path} className="curve" />
+        {outliers.map((p) => (
+          <g key={p.i}>
+            <title>{`Requête n°${p.i + 1} : ${fmtMs(p.v)} (hors échelle)`}</title>
+            <path d={`M${x(p.i) - 5},${pad.t + 9} L${x(p.i) + 5},${pad.t + 9} L${x(p.i)},${pad.t} Z`} className="outlier-mark" />
+          </g>
+        ))}
+        <text x={pad.l} y={H - 8} className="axis-text">1</text>
+        <text x={W - pad.r} y={H - 8} textAnchor="end" className="axis-text">requête n°{pts.length}</text>
+      </svg>
+      {outliers.length > 0 && (
+        <p className="chart-note muted small">
+          ▲ {outliers.length} pic{outliers.length > 1 ? "s" : ""} hors échelle (max {fmtMs(stats.max)}), généralement la
+          1re requête après un démarrage à froid (chargement du modèle de détection).
+        </p>
+      )}
+    </figure>
+  );
+}
+
+// Courbe cumulée : « X % des requêtes sont traitées en moins de Y ms ». Plus la courbe
+// monte vite à gauche de la cible, plus le pare-feu est régulier.
+function LatencyCdf({ series, stats, target }) {
+  const W = 700;
+  const H = 260;
+  const pad = { l: 44, r: 12, t: 14, b: 30 };
+  const sorted = series.map((p) => p.firewall_ms).sort((a, b) => a - b);
+  const n = sorted.length;
+  const xMax = niceCeil(Math.max(target * 1.2, stats.p99 * 1.15)); // la cible reste visible ici
+  const x = (v) => pad.l + ((W - pad.l - pad.r) * Math.min(v, xMax)) / xMax;
+  const y = (f) => pad.t + (H - pad.t - pad.b) * (1 - f);
+  const path = sorted.map((v, k) => `${k ? "L" : "M"}${x(v).toFixed(1)},${y((k + 1) / n).toFixed(1)}`).join(" ");
+  const xticks = [0, 0.25, 0.5, 0.75].map((f) => Math.round(f * xMax));
+  const marks = [
+    { f: 0.5, v: stats.p50, label: "P50", cls: "ref-line--p50" },
+    { f: 0.95, v: stats.p95, label: "P95", cls: "ref-line--p95" },
+    { f: 0.99, v: stats.p99, label: "P99", cls: "ref-line--p99" },
+  ];
+
+  return (
+    <figure className="chart">
+      <figcaption>
+        <h3>Répartition cumulée des latences</h3>
+        <p className="muted small">Part des requêtes traitées en moins de X ms.</p>
+      </figcaption>
+      <svg className="chart-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Courbe cumulée des latences">
+        {[0, 0.25, 0.5, 0.75, 1].map((f) => (
+          <g key={f}>
+            <line x1={pad.l} x2={W - pad.r} y1={y(f)} y2={y(f)} className="grid-line" />
+            <text x={pad.l - 6} y={y(f) + 4} textAnchor="end" className="axis-text">{Math.round(f * 100)} %</text>
+          </g>
+        ))}
+        {xticks.map((t) => (
+          <text key={t} x={x(t)} y={H - 8} textAnchor="middle" className="axis-text">{t}</text>
+        ))}
+        <text x={W - pad.r} y={H - 8} textAnchor="end" className="axis-text">{xMax} ms</text>
+        <line x1={x(target)} x2={x(target)} y1={pad.t} y2={H - pad.b} className="ref-line ref-line--target" />
+        <text x={x(target) - 5} y={pad.t + 12} textAnchor="end" className="ref-label ref-label--target">cible {target} ms</text>
+        {marks.map((m, k) => (
+          <g key={m.label}>
+            <line x1={x(m.v)} x2={x(m.v)} y1={y(m.f)} y2={H - pad.b} className={`ref-line ${m.cls}`} />
+            <circle cx={x(m.v)} cy={y(m.f)} r="3.5" className={`ref-dot ${m.cls}`} />
+            {/* étiquettes empilées à droite des points, une ligne chacune : pas de chevauchement */}
+            <text x={x(m.v) + 8} y={y(0.45) + k * 16} className={`ref-label ${m.cls}`}>{m.label} {fmtMs(m.v)}</text>
+          </g>
+        ))}
+        <path d={path} className="curve" />
+      </svg>
+    </figure>
+  );
+}
+
 function Performance() {
   const { data, error } = useJson("/v1/admin/metrics/performance", REFRESH_MS);
   if (error && !data) return <div className="banner-error">Mesures indisponibles.</div>;
@@ -126,6 +258,13 @@ function Performance() {
       <p className="kpi-caption muted">
         Couche 1, détection PII et journal. La couche IA est mesurée séparément ci-dessous.
       </p>
+
+      {data?.series?.length > 1 && fw?.count > 1 && (
+        <div className="chart-grid">
+          <LatencyCurve series={data.series} stats={fw} target={target} />
+          <LatencyCdf series={data.series} stats={fw} target={target} />
+        </div>
+      )}
 
       <div className="perf-split">
         <div>
@@ -262,6 +401,65 @@ function Rate({ detected, total }) {
   );
 }
 
+// Barres groupées : part des attaques détectées par corpus, couche 1 seule puis couches
+// 1 + 2. Le lot B (jamais utilisé pour écrire une règle) est la mesure de généralisation.
+function DetectionChart({ corpora }) {
+  const W = 700;
+  const H = 260;
+  const pad = { l: 44, r: 12, t: 16, b: 64 };
+  const shortLabel = (c) => c.label.replace("Lot hors échantillon", "Lot").replace("Corpus principal", "Principal");
+  const groupW = (W - pad.l - pad.r) / corpora.length;
+  const barW = Math.min(46, groupW / 3.2);
+  const y = (p) => pad.t + (H - pad.t - pad.b) * (1 - p / 100);
+  const hasBoth = corpora.some((c) => c.combined);
+  const bars = (c) => [
+    { key: "l1", rate: pct(c.layer1.detected, c.attacks), n: c.layer1.detected, cls: "bar--l1" },
+    ...(c.combined ? [{ key: "l12", rate: pct(c.combined.detected, c.attacks), n: c.combined.detected, cls: "bar--l12" }] : []),
+  ];
+
+  return (
+    <figure className="chart chart--wide">
+      <figcaption>
+        <h3>Taux de détection par corpus</h3>
+        <div className="stage-legend">
+          <span><i className="swatch swatch--l1" /> couche 1 seule</span>
+          {hasBoth && <span><i className="swatch swatch--l12" /> couches 1 + 2</span>}
+        </div>
+      </figcaption>
+      <svg className="chart-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Taux de détection par corpus d'attaques">
+        {[0, 25, 50, 75, 100].map((t) => (
+          <g key={t}>
+            <line x1={pad.l} x2={W - pad.r} y1={y(t)} y2={y(t)} className="grid-line" />
+            <text x={pad.l - 6} y={y(t) + 4} textAnchor="end" className="axis-text">{t} %</text>
+          </g>
+        ))}
+        {corpora.map((c, gi) => {
+          const bs = bars(c);
+          const gx = pad.l + gi * groupW + groupW / 2;
+          const total = bs.length * barW + (bs.length - 1) * 8;
+          return (
+            <g key={c.key}>
+              {bs.map((b, bi) => {
+                const bx = gx - total / 2 + bi * (barW + 8);
+                return (
+                  <g key={b.key}>
+                    <title>{`${c.label} : ${b.n}/${c.attacks} détectées`}</title>
+                    <rect x={bx} y={y(b.rate)} width={barW} height={Math.max(y(0) - y(b.rate), 1)} rx="3" className={`bar ${b.cls}`} />
+                    <text x={bx + barW / 2} y={y(b.rate) - 6} textAnchor="middle" className="bar-label">{b.rate} %</text>
+                  </g>
+                );
+              })}
+              <text x={gx} y={H - 38} textAnchor="middle" className="axis-text axis-text--strong">{shortLabel(c)}</text>
+              <text x={gx} y={H - 22} textAnchor="middle" className="axis-text">{c.attacks} attaques</text>
+              <text x={gx} y={H - 8} textAnchor="middle" className="axis-text">{c.layer1.false_positives}/{c.benign} faux positifs</text>
+            </g>
+          );
+        })}
+      </svg>
+    </figure>
+  );
+}
+
 function RedTeam({ classifierOn }) {
   const last = useJson("/v1/admin/redteam/last", 0);
   const [result, setResult] = useState(null);
@@ -274,7 +472,7 @@ function RedTeam({ classifierOn }) {
     setRunning(layer2 ? "layer2" : "layer1");
     setError(null);
     try {
-      const res = await fetch(`${API_URL}/v1/admin/redteam/run?layer2=${layer2}`, { method: "POST" });
+      const res = await adminFetch(`/v1/admin/redteam/run?layer2=${layer2}`, { method: "POST" });
       const body = await res.json();
       if (!res.ok) throw new Error(body.detail || "Échec de la campagne");
       setResult(body);
@@ -323,6 +521,7 @@ function RedTeam({ classifierOn }) {
             {shown.layer2_used ? `, classifieur ${shown.classifier.classifier_model}` : ", couche 1 seule"}
             {shown.cached ? " (résultat récent réutilisé : une campagne IA par minute au plus)" : ""}.
           </p>
+          <DetectionChart corpora={shown.corpora} />
           <div className="redteam-table" role="table">
             <div className="rt-row rt-row--head" role="row">
               <span>corpus</span>
